@@ -311,7 +311,8 @@ impl Session {
         let mut presented = false;
         if copied || dirty || region_changed || params.animated() {
             let mut params = params;
-            params.time = self.started.elapsed().as_secs_f32();
+            // Wrapping keeps frame counts exact in the shader's 32-bit floats.
+            params.time = (self.started.elapsed().as_secs_f64() % 3600.0) as f32;
             let view = self.overlay.view(&self.gpu, region.screen.size())?;
             self.renderer
                 .draw(&self.gpu, view, region.screen.size(), params)?;

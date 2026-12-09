@@ -57,8 +57,14 @@ pub fn filters(ui: &mut Ui, tab: &mut FilterTab, params: &mut FilterParams) {
                 slider(ui, "Glow", &mut params.glow, 0.0..=1.0, 0.01);
             }
             FilterTab::Film => {
-                slider(ui, "Line jitter", &mut params.jitter, 0.0..=30.0, 0.1);
+                slider(ui, "Line jitter", &mut params.jitter, 0.0..=30.0, 0.1)
+                    .on_hover_text("VHS tracking wobble, in pixels at 1080p");
+                slider(ui, "Color bleed", &mut params.bleed, 0.0..=1.0, 0.01)
+                    .on_hover_text("Soft, smeared and delayed VHS color");
+                slider(ui, "Tape noise", &mut params.tape_noise, 0.0..=1.0, 0.01);
                 slider(ui, "Grain", &mut params.grain, 0.0..=1.0, 0.01);
+                slider(ui, "Dust & scratches", &mut params.dust, 0.0..=1.0, 0.01)
+                    .on_hover_text("Film specks and scratches, with gate weave");
                 slider(ui, "Flicker", &mut params.flicker, 0.0..=1.0, 0.01);
                 slider(
                     ui,
@@ -66,7 +72,8 @@ pub fn filters(ui: &mut Ui, tab: &mut FilterTab, params: &mut FilterParams) {
                     &mut params.aberration,
                     0.0..=8.0,
                     0.1,
-                );
+                )
+                .on_hover_text("Color fringes that grow toward the edges, in pixels at 1080p");
                 slider(ui, "Vignette", &mut params.vignette, 0.0..=1.0, 0.01);
             }
             FilterTab::Stylize => {
@@ -90,6 +97,9 @@ pub fn filters(ui: &mut Ui, tab: &mut FilterTab, params: &mut FilterParams) {
                     .labelled_by(label.id);
                 adjust(ui, &response, &mut params.posterize, range, 1.0);
                 ui.end_row();
+                slider(ui, "Dither", &mut params.dither, 0.0..=1.0, 0.01).on_hover_text(
+                    "Ordered dithering between posterize levels and 4-shade palette shades",
+                );
 
                 selector(
                     ui,
@@ -107,7 +117,13 @@ pub fn filters(ui: &mut Ui, tab: &mut FilterTab, params: &mut FilterParams) {
         });
 }
 
-fn slider(ui: &mut Ui, name: &str, value: &mut f32, range: RangeInclusive<f32>, step: f32) {
+fn slider(
+    ui: &mut Ui,
+    name: &str,
+    value: &mut f32,
+    range: RangeInclusive<f32>,
+    step: f32,
+) -> Response {
     let label = ui.label(name);
     let slider = Slider::new(value, range.clone());
     let slider = if step == 1.0 {
@@ -118,6 +134,7 @@ fn slider(ui: &mut Ui, name: &str, value: &mut f32, range: RangeInclusive<f32>, 
     let response = ui.add(slider).labelled_by(label.id);
     adjust(ui, &response, value, range, step);
     ui.end_row();
+    response
 }
 
 fn selector(ui: &mut Ui, name: &str, value: &mut f32, choices: &[&str]) {

@@ -12,7 +12,7 @@ cargo build --release --locked
 ```
 
 1. Open the application you want to filter, refresh the window list, select the window, and click **Attach**.
-2. Choose a **Filter preset**, then use the tabs under **Adjustments** to tune it. Scroll over a slider or crop field for small changes. **Reset** restores the preset’s values, and **Save as preset…** saves your adjustments under a new name.
+2. Choose a **Filter preset**, then use the tabs under **Adjustments** to tune it. Scroll over a slider or crop field for small changes. **Reset** restores the preset’s values, and **Save as preset…** saves your adjustments under a new name. Effects always combine in the same order: tape and film damage first, then the color grade and palette, then the screen (curvature, scanlines, phosphor mask, glow, vignette and flicker).
 3. To filter part of a window, choose **Client area** under **Capture settings** and enter the crop insets in physical pixels. **Pin on top** keeps the overlay above other windows while the target is visible.
 
 Settings and custom presets are stored in `%APPDATA%\WindowFilter\settings.json`. The panel shows the active backend, source region dimensions, and capture frame rate.
@@ -42,4 +42,4 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-The tests cover settings and preset serialization, crop geometry, the shader constant-buffer layout, and pixel readback from a 4×4 D3D11 WARP render.
+The tests cover settings and preset serialization, crop geometry, the shader constant-buffer layout, and D3D11 WARP renders that check filter values, effect order and brightness. To review the look of every built-in preset, run `cargo test --locked preview -- --ignored`; it writes BMP files to `target\preview`.

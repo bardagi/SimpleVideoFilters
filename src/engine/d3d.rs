@@ -63,7 +63,10 @@ impl Gpu {
 
 pub struct Shaders {
     pub vertex: Vec<u8>,
-    pub pixel: Vec<u8>,
+    /// Grades the captured frame into the intermediate image.
+    pub image: Vec<u8>,
+    /// Draws the intermediate image through the display effects.
+    pub display: Vec<u8>,
     pub compare: Vec<u8>,
 }
 
@@ -75,7 +78,8 @@ pub fn shaders() -> Result<&'static Shaders> {
     }
     let shaders = Shaders {
         vertex: compile(s!("vs_main"), s!("vs_5_0"))?,
-        pixel: compile(s!("ps_main"), s!("ps_5_0"))?,
+        image: compile(s!("ps_image"), s!("ps_5_0"))?,
+        display: compile(s!("ps_display"), s!("ps_5_0"))?,
         compare: compile(s!("cs_compare"), s!("cs_5_0"))?,
     };
     Ok(SHADERS.get_or_init(|| shaders))

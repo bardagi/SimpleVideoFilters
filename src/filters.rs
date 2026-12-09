@@ -42,12 +42,15 @@ pub struct FilterParams {
     #[serde(skip)]
     pub seed: f32,
 
+    pub bleed: f32,
+    pub tape_noise: f32,
+    pub dust: f32,
+    pub dither: f32,
+
     #[serde(skip)]
     pub output_size: [f32; 2],
     #[serde(skip)]
     pub source_size: [f32; 2],
-    #[serde(skip)]
-    pub source_uv: [f32; 4],
 }
 
 impl Default for FilterParams {
@@ -59,15 +62,43 @@ impl Default for FilterParams {
             posterize: 1.0,
             pixelate: 1.0,
             seed: 17.0,
-            source_uv: [0.0, 0.0, 1.0, 1.0],
             ..Self::zeroed()
         }
     }
 }
 
 impl FilterParams {
+    /// Whether the output changes over time even when the source does not.
     pub fn animated(self) -> bool {
-        self.grain > 0.0 || self.flicker > 0.0 || self.jitter > 0.0
+        self.image_animated() || self.flicker > 0.0
+    }
+
+    /// Whether the graded image (the shader's first pass) changes over time.
+    fn image_animated(self) -> bool {
+        self.grain > 0.0 || self.jitter > 0.0 || self.tape_noise > 0.0 || self.dust > 0.0
+    }
+
+    /// The values the graded image depends on. Equal keys over an unchanged source give the same image.
+    /// Display-only effects are cleared, and time becomes the 60 Hz field the first pass uses.
+    pub fn image_key(self) -> Self {
+        Self {
+            time: if self.image_animated() {
+                (self.time * 60.0).floor()
+            } else {
+                0.0
+            },
+            curvature: 0.0,
+            rounded: 0.0,
+            aberration: 0.0,
+            scanlines: 0.0,
+            grille: 0.0,
+            mask: 0.0,
+            vignette: 0.0,
+            flicker: 0.0,
+            glow: 0.0,
+            output_size: [0.0; 2],
+            ..self
+        }
     }
 }
 
@@ -80,14 +111,20 @@ pub struct Preset {
 pub fn builtins() -> Vec<Preset> {
     let neutral = FilterParams::default();
     let crt = FilterParams {
-        curvature: 0.12,
-        rounded: 0.06,
-        scanlines: 0.34,
-        grille: 0.20,
-        aberration: 0.65,
-        vignette: 0.30,
-        glow: 0.25,
+        curvature: 0.10,
+        rounded: 0.04,
+        scanlines: 0.6,
+        grille: 0.5,
+        aberration: 1.0,
+        vignette: 0.25,
+        glow: 0.35,
         ..neutral
+    };
+    // Monochrome tubes have a continuous phosphor coat, so no color mask.
+    let mono_crt = FilterParams {
+        grille: 0.0,
+        glow: 0.5,
+        ..crt
     };
     [
         ("None", neutral),
@@ -102,7 +139,7 @@ pub fn builtins() -> Vec<Preset> {
             "Noir",
             FilterParams {
                 grayscale: 1.0,
-                contrast: 1.65,
+                contrast: 1.6,
                 vignette: 0.35,
                 ..neutral
             },
@@ -154,34 +191,36 @@ pub fn builtins() -> Vec<Preset> {
             "CRT Amber",
             FilterParams {
                 palette: 2.0,
-                ..crt
+                ..mono_crt
             },
         ),
         (
             "CRT Green",
             FilterParams {
                 palette: 3.0,
-                ..crt
+                ..mono_crt
             },
         ),
         (
             "VHS",
             FilterParams {
-                jitter: 4.0,
-                aberration: 2.0,
-                grain: 0.14,
-                saturation: 0.75,
-                flicker: 0.08,
+                jitter: 2.5,
+                bleed: 0.7,
+                tape_noise: 0.25,
+                saturation: 0.85,
+                sharpen: 0.3,
                 ..neutral
             },
         ),
         (
             "Old Film",
             FilterParams {
-                sepia: 0.75,
-                grain: 0.24,
-                flicker: 0.20,
-                vignette: 0.60,
+                sepia: 0.9,
+                contrast: 1.1,
+                grain: 0.22,
+                flicker: 0.25,
+                vignette: 0.3,
+                dust: 0.5,
                 ..neutral
             },
         ),
@@ -189,9 +228,9 @@ pub fn builtins() -> Vec<Preset> {
             "Night Vision",
             FilterParams {
                 palette: 3.0,
-                grain: 0.15,
-                glow: 0.35,
-                vignette: 0.42,
+                grain: 0.35,
+                glow: 0.6,
+                vignette: 0.8,
                 ..neutral
             },
         ),
@@ -200,6 +239,7 @@ pub fn builtins() -> Vec<Preset> {
             FilterParams {
                 palette: 4.0,
                 pixelate: 4.0,
+                dither: 0.5,
                 ..neutral
             },
         ),
@@ -255,7 +295,69 @@ mod tests {
     fn constant_buffer_layout() {
         assert_eq!(std::mem::size_of::<FilterParams>(), 144);
         assert_eq!(std::mem::align_of::<FilterParams>(), 16);
-        assert_eq!(std::mem::offset_of!(FilterParams, output_size), 112);
-        assert_eq!(std::mem::offset_of!(FilterParams, source_uv), 128);
+        assert_eq!(std::mem::offset_of!(FilterParams, bleed), 112);
+        assert_eq!(std::mem::offset_of!(FilterParams, output_size), 128);
+    }
+
+    #[test]
+    fn animation_covers_every_time_based_effect() {
+        let neutral = FilterParams::default();
+        assert!(!neutral.animated());
+        for params in [
+            FilterParams {
+                grain: 0.1,
+                ..neutral
+            },
+            FilterParams {
+                flicker: 0.1,
+                ..neutral
+            },
+            FilterParams {
+                jitter: 0.1,
+                ..neutral
+            },
+            FilterParams {
+                tape_noise: 0.1,
+                ..neutral
+            },
+            FilterParams {
+                dust: 0.1,
+                ..neutral
+            },
+        ] {
+            assert!(params.animated(), "{params:?}");
+        }
+    }
+
+    #[test]
+    fn image_key_ignores_display_effects_and_unused_time() {
+        let base = FilterParams {
+            time: 2.0,
+            ..FilterParams::default()
+        };
+        let display = FilterParams {
+            time: 7.0,
+            scanlines: 1.0,
+            flicker: 0.5,
+            glow: 0.4,
+            output_size: [10.0, 10.0],
+            ..base
+        };
+        assert_eq!(base.image_key(), display.image_key());
+        let grainy = FilterParams { grain: 0.2, ..base };
+        let same_field = FilterParams {
+            time: 2.005,
+            ..grainy
+        };
+        let next_field = FilterParams {
+            time: 2.02,
+            ..grainy
+        };
+        assert_eq!(grainy.image_key(), same_field.image_key());
+        assert_ne!(grainy.image_key(), next_field.image_key());
+        assert_ne!(
+            base.image_key(),
+            FilterParams { sepia: 0.5, ..base }.image_key()
+        );
     }
 }
