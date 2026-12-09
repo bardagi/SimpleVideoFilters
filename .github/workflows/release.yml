@@ -16,8 +16,12 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - uses: Swatinem/rust-cache@v2
 
@@ -33,14 +37,14 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          $artifact = "windowfilter-${{ github.ref_name }}-x64"
+          $artifact = "windowfilter-$env:GITHUB_REF_NAME-x64"
           New-Item -ItemType Directory -Path $artifact | Out-Null
-          Copy-Item target/release/windowfilter.exe $artifact/
-          Copy-Item README.md LICENSE $artifact/
+          Copy-Item -LiteralPath 'target/release/windowfilter.exe', 'README.md', 'LICENSE' -Destination $artifact
           Compress-Archive -Path "$artifact/*" -DestinationPath "$artifact.zip"
 
       - name: Create GitHub release
         uses: softprops/action-gh-release@v3
         with:
           files: windowfilter-${{ github.ref_name }}-x64.zip
+          fail_on_unmatched_files: true
           generate_release_notes: true
