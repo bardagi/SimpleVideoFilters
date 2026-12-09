@@ -77,6 +77,8 @@ pub struct Wgc {
     event: Arc<FrameEvent>,
     pool_size: SizeInt32,
     border_access: Option<IAsyncOperation<AppCapabilityAccessStatus>>,
+    /// The window area in the renderer's source texture, if it came from this capture.
+    copied: Option<Rect>,
 }
 
 impl Wgc {
@@ -137,6 +139,7 @@ impl Wgc {
             event,
             pool_size,
             border_access,
+            copied: None,
         };
         capture.update_border_permission();
         capture
@@ -223,8 +226,15 @@ impl FrameSource for Wgc {
         let Some(crop) = region.source.intersect(bounds) else {
             return Ok(false);
         };
-        renderer.capture_region(gpu, &texture, crop)?;
-        Ok(true)
+        let changed = if self.copied == Some(region.source) {
+            // Windows 10 delivers frames at the display rate even when the window has not changed.
+            renderer.capture_changed_region(gpu, &texture, crop)?
+        } else {
+            renderer.capture_region(gpu, &texture, crop)?;
+            true
+        };
+        self.copied = Some(region.source);
+        Ok(changed)
     }
 
     fn event(&self) -> Option<HANDLE> {

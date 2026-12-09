@@ -143,3 +143,17 @@ float4 ps_main(Vertex input) : SV_Target {
     if (flicker > 0) c *= 1.0 - flicker * noise(float2(seed, floor(time * 48)));
     return float4(saturate(c + halo), 1);
 }
+
+// Desktop Duplication reports every overlay present as a change under the overlay.
+// Comparing a new capture with the displayed one separates those echoes from real changes.
+Texture2D<float4> displayed : register(t1);
+RWBuffer<uint> difference : register(u0);
+
+[numthreads(8, 8, 1)]
+void cs_compare(uint3 id : SV_DispatchThreadID) {
+    uint width, height;
+    image.GetDimensions(width, height);
+    if (id.x < width && id.y < height && any(image[id.xy] != displayed[id.xy])) {
+        difference[0] = 1;
+    }
+}

@@ -1,12 +1,17 @@
-use std::slice;
+use std::{slice, sync::OnceLock};
 
 use anyhow::{Context, Result, anyhow};
 use windows::{
     Win32::{
         Foundation::HMODULE,
-        Graphics::{Direct3D::Fxc::D3DCompile, Direct3D::*, Direct3D11::*, Dxgi::IDXGIAdapter},
+        Graphics::{
+            Direct3D::Fxc::D3DCompile,
+            Direct3D::*,
+            Direct3D11::*,
+            Dxgi::{IDXGIAdapter, IDXGIDevice1},
+        },
     },
-    core::{PCSTR, s},
+    core::{Interface, PCSTR, s},
 };
 
 pub struct Gpu {
@@ -32,8 +37,16 @@ impl Gpu {
             )
         }
         .context("Creating D3D11 device")?;
+        let device: ID3D11Device = device.context("Missing D3D11 device")?;
+        // DXGI queues up to three frames by default, which would let the overlay trail its source.
+        if let Err(error) = device
+            .cast::<IDXGIDevice1>()
+            .and_then(|dxgi| unsafe { dxgi.SetMaximumFrameLatency(1) })
+        {
+            log::warn!("Limiting overlay frame latency: {error}");
+        }
         Ok(Self {
-            device: device.context("Missing D3D11 device")?,
+            device,
             ctx: ctx.context("Missing D3D11 context")?,
         })
     }
@@ -48,7 +61,27 @@ impl Gpu {
     }
 }
 
-pub fn compile(entry: PCSTR, profile: PCSTR) -> Result<Vec<u8>> {
+pub struct Shaders {
+    pub vertex: Vec<u8>,
+    pub pixel: Vec<u8>,
+    pub compare: Vec<u8>,
+}
+
+/// Compiles filter.hlsl once per process. Sessions restart on fallback, reconnects and monitor changes.
+pub fn shaders() -> Result<&'static Shaders> {
+    static SHADERS: OnceLock<Shaders> = OnceLock::new();
+    if let Some(shaders) = SHADERS.get() {
+        return Ok(shaders);
+    }
+    let shaders = Shaders {
+        vertex: compile(s!("vs_main"), s!("vs_5_0"))?,
+        pixel: compile(s!("ps_main"), s!("ps_5_0"))?,
+        compare: compile(s!("cs_compare"), s!("cs_5_0"))?,
+    };
+    Ok(SHADERS.get_or_init(|| shaders))
+}
+
+fn compile(entry: PCSTR, profile: PCSTR) -> Result<Vec<u8>> {
     let source = include_bytes!("../../shaders/filter.hlsl");
     let mut bytecode = None;
     let mut diagnostic = None;

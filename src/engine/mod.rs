@@ -15,10 +15,10 @@ use std::{
 use anyhow::{Context, Result};
 use eframe::egui;
 use windows::Win32::{
-    Foundation::{HWND, WAIT_FAILED},
+    Foundation::{HANDLE, HWND, WAIT_FAILED},
     Graphics::{Dxgi::*, Gdi::HMONITOR},
     System::{
-        Threading::GetCurrentThreadId,
+        Threading::{GetCurrentThreadId, INFINITE},
         WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
     },
     UI::WindowsAndMessaging::*,
@@ -44,6 +44,8 @@ use crate::{
 
 const TRACK_INTERVAL: Duration = Duration::from_millis(250);
 const RETRY_INTERVAL: Duration = Duration::from_millis(750);
+/// Longest time to block on Desktop Duplication, which cannot also wake for hotkeys or UI changes.
+const DESKTOP_WAIT_MS: u32 = 16;
 
 pub enum Command {
     Attach { id: isize, pid: u32 },
@@ -138,6 +140,17 @@ impl Capture {
         match self {
             Self::Desktop(source) => source,
             Self::Window(source) => source,
+        }
+    }
+
+    /// Restarts capture so the next poll delivers a complete frame, even from a static window.
+    fn restart(&mut self, gpu: &Gpu, hwnd: HWND) -> Result<()> {
+        match self {
+            Self::Desktop(dda) => dda.restart(gpu),
+            Self::Window(wgc) => {
+                *wgc = Wgc::new(gpu, hwnd)?;
+                Ok(())
+            }
         }
     }
 }
@@ -253,6 +266,12 @@ impl Session {
         Ok(true)
     }
 
+    fn restart_capture(&mut self, hwnd: HWND) -> Result<()> {
+        self.capture.restart(&self.gpu, hwnd)?;
+        self.last_region = None;
+        Ok(())
+    }
+
     fn update_exclusion(&mut self, exclude: bool) {
         if self.backend == Backend::WindowCapture {
             self.notice = match self.overlay.set_exclusion(exclude) {
@@ -323,6 +342,13 @@ enum Tick {
     Active { size: [u32; 2], presented: bool },
 }
 
+/// What the engine waits for before its next tick, for at most the given number of milliseconds.
+enum Wait {
+    Messages(u32),
+    Frame(HANDLE, u32),
+    Desktop(u32),
+}
+
 struct Attachment {
     tracker: Tracker,
     session: Option<Session>,
@@ -330,6 +356,8 @@ struct Attachment {
     monitor: Option<HMONITOR>,
     retry_at: Option<Instant>,
     attempted: bool,
+    /// Restart capture before the next session tick.
+    refresh: bool,
 }
 
 struct Runtime {
@@ -389,6 +417,7 @@ impl Runtime {
             monitor: None,
             retry_at: None,
             attempted: false,
+            refresh: false,
         });
         {
             let mut app = self.shared.lock();
@@ -448,7 +477,7 @@ impl Runtime {
         }
     }
 
-    fn tick(&mut self) -> (u32, Option<windows::Win32::Foundation::HANDLE>) {
+    fn tick(&mut self) -> Wait {
         let dirty = self.shared.take_dirty();
         let previous = self.settings;
         let was_bypassed = self.bypass;
@@ -460,7 +489,7 @@ impl Runtime {
         }
 
         let Some(attachment) = &mut self.attachment else {
-            return (u32::MAX, None);
+            return Wait::Messages(INFINITE);
         };
         let now = Instant::now();
         let track =
@@ -470,7 +499,7 @@ impl Runtime {
             self.next_track = now + TRACK_INTERVAL;
             if !attachment.tracker.alive() {
                 self.detach("The target window closed.");
-                return (u32::MAX, None);
+                return Wait::Messages(INFINITE);
             }
             match geometry(hwnd, self.settings) {
                 Ok(geometry) => attachment.geometry = geometry,
@@ -484,9 +513,13 @@ impl Runtime {
         let previous_geometry = attachment.monitor;
         let geometry_settings_changed =
             previous.area != self.settings.area || previous.crop != self.settings.crop;
-        if previous.backend != self.settings.backend || geometry_settings_changed {
-            // A fresh pool or duplication also refreshes a static window after a crop edit.
+        if previous.backend != self.settings.backend {
             attachment.session = None;
+        }
+        if previous.backend != self.settings.backend || geometry_settings_changed {
+            // A static window sends no frame after a crop edit. Restarting capture delivers one
+            // without rebuilding the device and overlay.
+            attachment.refresh = true;
             attachment.attempted = false;
             attachment.retry_at = None;
         }
@@ -509,7 +542,7 @@ impl Runtime {
                     "Target window is hidden or minimized."
                 };
                 self.status(message.into(), backend, [0; 2], None);
-                return (250, None);
+                return Wait::Messages(250);
             }
         };
 
@@ -539,7 +572,10 @@ impl Runtime {
             attachment.attempted = true;
             attachment.retry_at = None;
             match Session::open(want, hwnd, geometry, self.settings) {
-                Ok(session) => attachment.session = Some(session),
+                Ok(session) => {
+                    attachment.session = Some(session);
+                    attachment.refresh = false;
+                }
                 Err(error) => {
                     log::warn!("No capture backend available: {error:#}");
                     // A mode switch, locked desktop or GPU reset can temporarily disable both APIs.
@@ -547,35 +583,53 @@ impl Runtime {
                         attachment.retry_at = Some(Instant::now() + RETRY_INTERVAL);
                     }
                     self.status(error.to_string(), None, [0; 2], None);
-                    return (250, None);
+                    return Wait::Messages(250);
                 }
             }
         }
 
         let Some(session) = &mut attachment.session else {
-            return (250, None);
+            return Wait::Messages(250);
         };
         if previous.exclude != self.settings.exclude {
             session.update_exclusion(self.settings.exclude);
         }
         let backend = session.backend;
-        let tick = session.tick(
-            hwnd,
-            geometry,
-            self.settings,
-            self.params,
-            dirty || was_bypassed,
-            track,
-        );
-        let (message, size, timeout) = match tick {
-            Ok(Tick::Active { size, presented }) => {
-                ("Filtering.", size, if presented { 0 } else { 4 })
-            }
-            Ok(Tick::Waiting) => ("Waiting for a capture frame…", [0; 2], 4),
+        let restart = if std::mem::take(&mut attachment.refresh) {
+            session.restart_capture(hwnd)
+        } else {
+            Ok(())
+        };
+        let tick = restart.and_then(|()| {
+            session.tick(
+                hwnd,
+                geometry,
+                self.settings,
+                self.params,
+                dirty || was_bypassed,
+                track,
+            )
+        });
+        let until_track = self
+            .next_track
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u32
+            + 1;
+        let next_frame = match session.capture.source().event() {
+            Some(event) => Wait::Frame(event, until_track),
+            None => Wait::Desktop(until_track.min(DESKTOP_WAIT_MS)),
+        };
+        let (message, size, wait) = match tick {
+            Ok(Tick::Active {
+                size,
+                presented: true,
+            }) => ("Filtering.", size, Wait::Messages(0)),
+            Ok(Tick::Active { size, .. }) => ("Filtering.", size, next_frame),
+            Ok(Tick::Waiting) => ("Waiting for a capture frame…", [0; 2], next_frame),
             Ok(Tick::OutsideMonitor) => (
                 "The selected area is outside the capture monitor.",
                 [0; 2],
-                4,
+                Wait::Messages(until_track),
             ),
             Err(error) => {
                 log::warn!("Capture interrupted: {error:#}");
@@ -587,18 +641,54 @@ impl Runtime {
                     [0; 2],
                     None,
                 );
-                return (250, None);
+                return Wait::Messages(250);
             }
         };
         let fps = session.fps(Instant::now());
-        let event = session.capture.source().event();
         let message = if session.notice.is_empty() {
             message.into()
         } else {
             format!("{message} {}", session.notice)
         };
         self.status(message, Some(backend), size, fps);
-        (timeout, event)
+        wait
+    }
+
+    fn wait(&mut self, wait: Wait) -> Result<()> {
+        let (timeout, event) = match wait {
+            Wait::Messages(timeout) => (timeout, None),
+            Wait::Frame(event, timeout) => (timeout, Some(event)),
+            Wait::Desktop(timeout) => {
+                // Desktop Duplication has no wait handle, so block in it only while no message is queued.
+                let queued = unsafe { GetQueueStatus(QS_ALLINPUT) } >> 16 != 0;
+                if !queued
+                    && let Some(Session {
+                        capture: Capture::Desktop(dda),
+                        ..
+                    }) = self
+                        .attachment
+                        .as_mut()
+                        .and_then(|attachment| attachment.session.as_mut())
+                    && dda.wait(timeout)
+                {
+                    return Ok(());
+                }
+                (timeout, None)
+            }
+        };
+        let wait = unsafe {
+            MsgWaitForMultipleObjectsEx(
+                Some(event.as_slice()),
+                timeout,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            )
+        };
+        if wait == WAIT_FAILED {
+            return Err(windows::core::Error::from_thread())
+                .context("Waiting for capture messages");
+        }
+        Ok(())
     }
 }
 
@@ -660,14 +750,7 @@ fn run(rx: &Receiver<Command>, shared: Shared, ui: egui::Context) -> Result<()> 
             }
         }
 
-        let (timeout, event) = runtime.tick();
-        let events = event.as_slice();
-        let wait = unsafe {
-            MsgWaitForMultipleObjectsEx(Some(events), timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
-        };
-        if wait == WAIT_FAILED {
-            return Err(windows::core::Error::from_thread())
-                .context("Waiting for capture messages");
-        }
+        let wait = runtime.tick();
+        runtime.wait(wait)?;
     }
 }
