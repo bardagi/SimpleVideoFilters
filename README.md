@@ -1,5 +1,7 @@
 # WindowFilter
 
+[![CI](https://github.com/bardagi/simplevideofilters/actions/workflows/ci.yml/badge.svg)](https://github.com/bardagi/simplevideofilters/actions/workflows/ci.yml)
+
 WindowFilter applies live GPU filters over a Windows application while the application continues to receive mouse and keyboard input. It uses a Direct3D 11 overlay and runs on Windows 10 version 2004 or later and Windows 11.
 
 ## Build and run
@@ -43,3 +45,11 @@ cargo test --locked
 ```
 
 The tests cover settings and preset serialization, crop geometry, the shader constant-buffer layout, and D3D11 WARP renders that check filter values, effect order and brightness. To review the look of every built-in preset, run `cargo test --locked preview -- --ignored`; it writes BMP files to `target\preview`.
+
+## Automation
+
+CI runs `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` on every push and pull request. Dependabot opens weekly pull requests for outdated crates and GitHub Actions. Pushing a tag like `v0.1.0` builds the release binary and publishes it as a GitHub release with an archive containing the executable, README and license.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

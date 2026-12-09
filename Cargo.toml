@@ -3,6 +3,10 @@ name = "windowfilter"
 version = "0.1.0"
 edition = "2024"
 description = "Live GPU filters for Windows windows"
+license = "MIT"
+repository = "https://github.com/bardagi/simplevideofilters"
+readme = "README.md"
+rust-version = "1.85"
 
 [dependencies]
 anyhow = "1"
