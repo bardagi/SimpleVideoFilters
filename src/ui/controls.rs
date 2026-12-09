@@ -62,6 +62,12 @@ pub fn filters(ui: &mut Ui, tab: &mut FilterTab, params: &mut FilterParams) {
                 slider(ui, "Color bleed", &mut params.bleed, 0.0..=1.0, 0.01)
                     .on_hover_text("Soft, smeared and delayed VHS color");
                 slider(ui, "Tape noise", &mut params.tape_noise, 0.0..=1.0, 0.01);
+                seconds(ui, "Bad patch every", &mut params.glitch_every, 0.0..=300.0, 1.0, 0)
+                    .on_hover_text(
+                        "Average time between bad stretches of tape, where tracking and                          vertical hold fail and the picture rolls. 0 turns them off.",
+                    );
+                seconds(ui, "Bad patch length", &mut params.glitch_length, 0.5..=15.0, 0.1, 1)
+                    .on_hover_text("How long each bad stretch of tape lasts");
                 slider(ui, "Grain", &mut params.grain, 0.0..=1.0, 0.01);
                 slider(ui, "Dust & scratches", &mut params.dust, 0.0..=1.0, 0.01)
                     .on_hover_text("Film specks and scratches, with gate weave");
@@ -132,6 +138,42 @@ fn slider(
         slider
     };
     let response = ui.add(slider).labelled_by(label.id);
+    adjust(ui, &response, value, range, step);
+    ui.end_row();
+    response
+}
+
+/// A slider in seconds, showing `decimals` places. Zero reads "Off".
+fn seconds(
+    ui: &mut Ui,
+    name: &str,
+    value: &mut f32,
+    range: RangeInclusive<f32>,
+    step: f32,
+    decimals: usize,
+) -> Response {
+    let label = ui.label(name);
+    let response = ui
+        .add(
+            Slider::new(value, range.clone())
+                .step_by(f64::from(step))
+                .custom_formatter(move |value, _| {
+                    if value <= 0.0 {
+                        "Off".into()
+                    } else {
+                        format!("{value:.decimals$} s")
+                    }
+                })
+                .custom_parser(|text| {
+                    let text = text.trim();
+                    if text.eq_ignore_ascii_case("off") {
+                        Some(0.0)
+                    } else {
+                        text.trim_end_matches('s').trim().parse().ok()
+                    }
+                }),
+        )
+        .labelled_by(label.id);
     adjust(ui, &response, value, range, step);
     ui.end_row();
     response

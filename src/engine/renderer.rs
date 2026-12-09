@@ -953,6 +953,84 @@ mod tests {
         Ok(())
     }
 
+    /// Mirrors `hash3` in filter.hlsl.
+    fn hash3([x, y]: [i32; 2], frame: u32, salt: u32, seed: f32) -> [f32; 3] {
+        let mut v = [
+            x as u32,
+            y as u32,
+            frame.wrapping_mul(0x9E37_79B9)
+                ^ salt.wrapping_add((seed as u32).wrapping_mul(0x85EB_CA6B)),
+        ];
+        let mix = |v: &mut [u32; 3]| {
+            v[0] = v[0].wrapping_add(v[1].wrapping_mul(v[2]));
+            v[1] = v[1].wrapping_add(v[2].wrapping_mul(v[0]));
+            v[2] = v[2].wrapping_add(v[0].wrapping_mul(v[1]));
+        };
+        for value in &mut v {
+            *value = value.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        }
+        mix(&mut v);
+        for value in &mut v {
+            *value ^= *value >> 16;
+        }
+        mix(&mut v);
+        v.map(|value| (value >> 8) as f32 / 16_777_216.0)
+    }
+
+    /// When the first bad patch starts, following the schedule in `ps_image`.
+    fn first_bad_patch(params: FilterParams) -> f32 {
+        let span = params.glitch_length;
+        let window = params.glitch_every.max(span + 1.0);
+        hash3([0, 0], 0, 71, params.seed)[0] * (window - span)
+    }
+
+    #[test]
+    fn warp_bad_patch_comes_and_goes() -> Result<()> {
+        let params = FilterParams {
+            glitch_every: 10.0,
+            glitch_length: 4.0,
+            ..FilterParams::default()
+        };
+        let start = first_bad_patch(params);
+        let calm = if start > 1.0 {
+            start - 0.5
+        } else {
+            start + params.glitch_length + 0.5
+        };
+        let pixels = colorful();
+        let original = render(&pixels, [32, 32], FilterParams::default())?;
+        let before = render(
+            &pixels,
+            [32, 32],
+            FilterParams {
+                time: calm,
+                ..params
+            },
+        )?;
+        assert_eq!(
+            before, original,
+            "the picture changed outside the bad patch"
+        );
+        let during = render(
+            &pixels,
+            [32, 32],
+            FilterParams {
+                time: start + params.glitch_length * 0.5,
+                ..params
+            },
+        )?;
+        let damaged = during
+            .iter()
+            .zip(&original)
+            .filter(|(a, b)| (0..3).any(|channel| a[channel].abs_diff(b[channel]) > 24))
+            .count();
+        assert!(
+            damaged > during.len() / 3,
+            "only {damaged} pixels were damaged"
+        );
+        Ok(())
+    }
+
     #[test]
     fn warp_comparison_ignores_identical_captures() -> Result<()> {
         let gpu = Gpu::new(None, D3D_DRIVER_TYPE_WARP)?;
@@ -1130,8 +1208,18 @@ mod tests {
                 ..preset.params
             };
             let output = render(&pixels, size, params)?;
-            let name = format!("{:02} {}.bmp", index + 1, preset.name.replace('&', "and"));
-            write_bmp(&directory.join(name), size, &output)?;
+            let name = format!("{:02} {}", index + 1, preset.name.replace('&', "and"));
+            write_bmp(&directory.join(format!("{name}.bmp")), size, &output)?;
+            if params.glitch_every > 0.0 {
+                // Three moments in the first bad patch.
+                let start = first_bad_patch(params);
+                for (part, at) in [("start", 0.2), ("middle", 0.5), ("end", 0.8)] {
+                    let time = start + params.glitch_length * at;
+                    let output = render(&pixels, size, FilterParams { time, ..params })?;
+                    let file = format!("{name} bad patch {part}.bmp");
+                    write_bmp(&directory.join(file), size, &output)?;
+                }
+            }
         }
         Ok(())
     }

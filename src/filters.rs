@@ -51,6 +51,13 @@ pub struct FilterParams {
     pub output_size: [f32; 2],
     #[serde(skip)]
     pub source_size: [f32; 2],
+
+    /// Average seconds between bad stretches of VHS tape. Zero turns them off.
+    pub glitch_every: f32,
+    /// Seconds each bad stretch lasts.
+    pub glitch_length: f32,
+    #[serde(skip)]
+    pub _reserved: [f32; 2],
 }
 
 impl Default for FilterParams {
@@ -62,6 +69,7 @@ impl Default for FilterParams {
             posterize: 1.0,
             pixelate: 1.0,
             seed: 17.0,
+            glitch_length: 3.0,
             ..Self::zeroed()
         }
     }
@@ -75,7 +83,11 @@ impl FilterParams {
 
     /// Whether the graded image (the shader's first pass) changes over time.
     fn image_animated(self) -> bool {
-        self.grain > 0.0 || self.jitter > 0.0 || self.tape_noise > 0.0 || self.dust > 0.0
+        self.grain > 0.0
+            || self.jitter > 0.0
+            || self.tape_noise > 0.0
+            || self.dust > 0.0
+            || (self.glitch_every > 0.0 && self.glitch_length > 0.0)
     }
 
     /// The values the graded image depends on. Equal keys over an unchanged source give the same image.
@@ -207,6 +219,8 @@ pub fn builtins() -> Vec<Preset> {
                 jitter: 2.5,
                 bleed: 0.7,
                 tape_noise: 0.25,
+                glitch_every: 40.0,
+                glitch_length: 3.0,
                 saturation: 0.85,
                 sharpen: 0.3,
                 ..neutral
@@ -293,10 +307,11 @@ mod tests {
 
     #[test]
     fn constant_buffer_layout() {
-        assert_eq!(std::mem::size_of::<FilterParams>(), 144);
+        assert_eq!(std::mem::size_of::<FilterParams>(), 160);
         assert_eq!(std::mem::align_of::<FilterParams>(), 16);
         assert_eq!(std::mem::offset_of!(FilterParams, bleed), 112);
         assert_eq!(std::mem::offset_of!(FilterParams, output_size), 128);
+        assert_eq!(std::mem::offset_of!(FilterParams, glitch_every), 144);
     }
 
     #[test]
@@ -322,6 +337,10 @@ mod tests {
             },
             FilterParams {
                 dust: 0.1,
+                ..neutral
+            },
+            FilterParams {
+                glitch_every: 30.0,
                 ..neutral
             },
         ] {

@@ -15,6 +15,7 @@ cbuffer Filters : register(b0) {
     float jitter, glow, time, seed;
     float bleed, tape_noise, dust, dither;
     float2 output_size, source_size;
+    float glitch_every, glitch_length;
 };
 
 // ps_image reads the captured frame here. ps_display reads the graded image through an sRGB view,
@@ -263,6 +264,41 @@ float4 ps_image(Vertex input) : SV_Target {
         px += (drift * float2(2.0, 3.0) + shake * float2(0.6, 0.8)) * dust * scale;
     }
 
+    // A bad stretch of tape: once in a while the deck loses tracking and vertical hold for a few
+    // seconds. Each stretch has its own start, severity, roll and noise band.
+    float trouble = 0.0;
+    float band = 0.0;
+    bool blanked = false;
+    float3 traits = 0;
+    if (glitch_every > 0.0 && glitch_length > 0.0) {
+        float span = glitch_length;
+        float window = max(glitch_every, span + 1.0);
+        float k = floor(t / window);
+        float3 when = hash3(int2(k, 0), 0, 71);
+        float age = t - (k * window + when.x * (window - span));
+        if (age >= 0.0 && age <= span) {
+            traits = hash3(int2(k, 1), 0, 72);
+            float edge = min(0.25, span * 0.3);
+            trouble = smoothstep(0.0, edge, age) * smoothstep(0.0, edge, span - age);
+            // The damage comes and goes in bursts.
+            trouble *= (0.6 + 0.4 * traits.x) * (0.55 + 0.45 * value_noise(float2(t * 4.0, k), 0, 73));
+            // Some stretches lose vertical hold: the picture rolls a whole number of frames and
+            // locks back where it started. The black blanking bar between frames rolls with it.
+            float rolls = floor(when.y * 3.0) * (when.z < 0.5 ? -1.0 : 1.0);
+            float signal = px.y / size.y + rolls * smoothstep(0.0, 1.0, age / span) * 1.08;
+            float v = signal - 1.08 * floor(signal / 1.08);
+            blanked = v > 1.0;
+            // A band of noise drifts through the picture and tears the lines inside it sideways.
+            float center = frac(traits.y + age * (0.1 + 0.3 * traits.z));
+            float distance = abs(frac(v - center + 0.5) - 0.5);
+            band = (1.0 - smoothstep(0.0, 0.1 + 0.08 * traits.x, distance)) * trouble;
+            float tear = hash1(int2(floor(v * 240.0), 3), field, 74) - 0.5;
+            float sway = value_noise(float2(v * 3.0, t * 6.0), 0, 75) - 0.5;
+            px.x += (tear * 60.0 * band + sway * 14.0 * trouble) * scale;
+            px.y = min(v, 1.0) * size.y;
+        }
+    }
+
     // VHS timebase error: every tape line lands a little left or right, with a slow wobble down
     // the frame and the head-switching tear in the last lines. All rows of a pixelate block share
     // one offset, so blocks stay whole.
@@ -339,6 +375,18 @@ float4 ps_image(Vertex input) : SV_Target {
         // Blend toward white instead of adding, so bright areas don't clip into flat white bars.
         float light = streak * 0.35 * tape_noise + fleck * 0.8 * min(1.0, 0.4 + tape_noise);
         c = lerp(c, 1.0, saturate(light));
+    }
+
+    // Inside the bad patch's band the picture drowns in snow. Elsewhere it turns grainy and washed
+    // out, and color drops out when the deck's color killer trips on the weak signal.
+    if (trouble > 0.0) {
+        float2 uv = px / size;
+        float snow = hash1(int2(cell), field, 76);
+        float streak = smoothstep(0.5, 1.0, value_noise(float2(uv.x * 20.0, floor(uv.y * 240.0)), field, 77));
+        c = lerp(c, (snow * 0.7 + streak * 0.5).xxx, saturate(band * 0.9 + trouble * 0.12));
+        c = lerp(c, luma(c).xxx, trouble * traits.z);
+        c = lerp(c, 0.54 + (c - 0.5) * 0.75, trouble);
+        if (blanked) c = 0.02 + 0.04 * hash1(int2(cell), field, 78);
     }
 
     // Film grain: roughly Gaussian, mostly in luma with some color, strongest in the midtones.
