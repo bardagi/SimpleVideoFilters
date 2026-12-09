@@ -40,7 +40,7 @@ jobs:
           Compress-Archive -Path "$artifact/*" -DestinationPath "$artifact.zip"
 
       - name: Create GitHub release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: windowfilter-${{ github.ref_name }}-x64.zip
           generate_release_notes: true
