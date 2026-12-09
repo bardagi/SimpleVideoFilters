@@ -42,6 +42,7 @@ Exclusive-fullscreen applications cannot be overlaid. Protected video may appear
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+cargo deny check
 ```
 
 The tests cover settings and preset serialization, crop geometry, the shader constant-buffer layout, and D3D11 WARP renders that check filter values, effect order and brightness. To review the look of every built-in preset, run `cargo test --locked preview -- --ignored`; it writes BMP files to `target\preview`.
@@ -49,6 +50,8 @@ The tests cover settings and preset serialization, crop geometry, the shader con
 ## Automation
 
 CI runs `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` on every push and pull request. Dependabot opens weekly pull requests for outdated crates and GitHub Actions. Pushing a tag like `v0.1.0` builds the release binary and publishes it as a GitHub release with an archive containing the executable, README and license.
+
+Security and supply-chain checks run alongside CI: `cargo deny check` (`deny.toml`) verifies the dependency tree against the RustSec advisory database, yanked versions, license compliance and crate sources, and `cargo machete` flags unused dependencies. CodeQL scans the Rust code on pushes, pull requests and weekly, and reports findings in the repository's Security tab.
 
 ## License
 

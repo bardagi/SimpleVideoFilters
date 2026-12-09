@@ -29,3 +29,17 @@ jobs:
 
       - name: Test
         run: cargo test --locked
+
+  deny:
+    name: cargo-deny, cargo-machete
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check advisories, licenses, bans and sources
+        uses: EmbarkStudios/cargo-deny-action@v2
+
+      - name: Check for unused dependencies
+        run: |
+          cargo install cargo-machete --locked
+          cargo machete

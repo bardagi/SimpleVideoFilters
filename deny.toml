@@ -1,0 +1,33 @@
+# cargo-deny configuration.
+# Docs: https://embarkstudios.github.io/cargo-deny/
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+# epaint_default_fonts embeds fonts under OFL-1.1 and the Ubuntu Font Licence.
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "0BSD",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+  "OFL-1.1",
+  "Ubuntu-font-1.0",
+]
+
+[bans]
+# Multiple versions of a crate are common in large trees; only flag duplicates
+# of crates known to cause trouble, not the whole long tail.
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
