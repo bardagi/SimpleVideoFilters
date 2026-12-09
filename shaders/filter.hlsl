@@ -311,22 +311,34 @@ float4 ps_image(Vertex input) : SV_Target {
         c += (yc + w * (yn + ys + yw + ye)) / (1.0 + 4.0 * w) - yc;
     }
 
-    // Tape noise: streaks one tape line tall, fine snow, wandering chroma noise and rare dropouts.
+    // Tape noise: faint streaks along a few tape lines, fine snow, wandering chroma noise and
+    // occasional dropouts.
     if (tape_noise > 0.0) {
         float2 uv = px / size;
-        float tape_line = floor(uv.y * 240.0);
-        // Only some lines carry streaks, and only where the noise peaks.
-        float busy = hash1(int2(tape_line, 2), field, 36) < 0.1 + 0.4 * tape_noise ? 1.0 : 0.0;
-        float streak = value_noise(float2(uv.x * 36.0, tape_line), field, 31);
-        streak = busy * pow(saturate((streak - 0.65) / 0.35), 2.0);
+        float row = uv.y * 240.0;
+        float tape_line = floor(row);
+        // Light fades toward the top and bottom of each tape line, so streaks read as thin glints
+        // rather than hard-edged bars.
+        float profile = sin(3.14159 * frac(row));
+        profile *= profile;
+        // Only a few lines carry streaks, and only where the noise peaks.
+        float busy = hash1(int2(tape_line, 2), field, 36) < 0.04 + 0.16 * tape_noise ? 1.0 : 0.0;
+        float streak = value_noise(float2(uv.x * 28.0, tape_line), field, 31);
+        streak = busy * profile * smoothstep(0.7, 1.0, streak);
+        // Dropouts: a brief white fleck whose tail fades to the right, where dropout compensation
+        // smears it along the line.
+        float3 dropout = hash3(int2(tape_line, 0), field, 33);
+        float along = (uv.x - dropout.y) / (0.02 + 0.08 * dropout.z);
+        float fleck = dropout.x < 0.0025 * tape_noise
+            ? smoothstep(0.0, 0.08, along) * pow(saturate(1.0 - along), 2.0) * profile
+            : 0.0;
         float snow = hash1(int2(cell), field, 32) - 0.5;
         float2 chroma = float2(value_noise(float2(uv.x * 24.0, tape_line), field, 34),
                                value_noise(float2(uv.x * 24.0, tape_line), field, 35)) - 0.5;
-        c += (streak * 0.7 + snow * 0.1) * tape_noise + yiq_to_rgb(float3(0, chroma * 0.1 * tape_noise));
-        float3 dropout = hash3(int2(tape_line, 0), field, 33);
-        if (dropout.x < 0.02 * tape_noise && abs(uv.x - dropout.y) < 0.02 + 0.1 * dropout.z) {
-            c = lerp(c, 0.95, 0.85);
-        }
+        c += snow * 0.1 * tape_noise + yiq_to_rgb(float3(0, chroma * 0.1 * tape_noise));
+        // Blend toward white instead of adding, so bright areas don't clip into flat white bars.
+        float light = streak * 0.35 * tape_noise + fleck * 0.8 * min(1.0, 0.4 + tape_noise);
+        c = lerp(c, 1.0, saturate(light));
     }
 
     // Film grain: roughly Gaussian, mostly in luma with some color, strongest in the midtones.
