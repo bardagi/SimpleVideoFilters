@@ -438,6 +438,121 @@ mod tests {
         Ok(())
     }
 
+    const GRAY_SIZE: [u32; 2] = [32, 32];
+
+    /// Filters a uniform mid-gray source on WARP and returns the BGRA output.
+    fn render_gray(params: FilterParams) -> Result<Vec<[u8; 4]>> {
+        let gpu = Gpu::new(None, D3D_DRIVER_TYPE_WARP)?;
+        let mut renderer = Renderer::new(&gpu)?;
+        let count = (GRAY_SIZE[0] * GRAY_SIZE[1]) as usize;
+        let pixels = vec![[128_u8, 128, 128, 255]; count];
+        let (mut input, mut output, mut staging, mut view) = (None, None, None, None);
+        unsafe {
+            gpu.device.CreateTexture2D(
+                &texture_desc(GRAY_SIZE),
+                Some(&D3D11_SUBRESOURCE_DATA {
+                    pSysMem: pixels.as_ptr().cast(),
+                    SysMemPitch: GRAY_SIZE[0] * 4,
+                    SysMemSlicePitch: 0,
+                }),
+                Some(&mut input),
+            )?;
+            gpu.device.CreateTexture2D(
+                &D3D11_TEXTURE2D_DESC {
+                    BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+                    ..texture_desc(GRAY_SIZE)
+                },
+                None,
+                Some(&mut output),
+            )?;
+            gpu.device.CreateTexture2D(
+                &D3D11_TEXTURE2D_DESC {
+                    Usage: D3D11_USAGE_STAGING,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                    ..texture_desc(GRAY_SIZE)
+                },
+                None,
+                Some(&mut staging),
+            )?;
+        }
+        let input = input.context("WARP input texture missing")?;
+        let output = output.context("WARP output texture missing")?;
+        let staging = staging.context("WARP staging texture missing")?;
+        unsafe {
+            gpu.device
+                .CreateRenderTargetView(&output, None, Some(&mut view))?;
+        }
+        renderer.capture_region(&gpu, &input, Rect::from_size(0, 0, GRAY_SIZE))?;
+        renderer.draw(&gpu, &[view], GRAY_SIZE, params)?;
+        let mut result = Vec::with_capacity(count);
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        unsafe {
+            gpu.ctx.CopyResource(&staging, &output);
+            gpu.ctx
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            for row in 0..GRAY_SIZE[1] as usize {
+                let ptr = mapped
+                    .pData
+                    .cast::<[u8; 4]>()
+                    .byte_add(row * mapped.RowPitch as usize);
+                result.extend_from_slice(slice::from_raw_parts(ptr, GRAY_SIZE[0] as usize));
+            }
+            gpu.ctx.Unmap(&staging, 0);
+        }
+        Ok(result)
+    }
+
+    #[test]
+    fn warp_grain_changes_between_frames_without_scrolling() -> Result<()> {
+        let frame = |index: f32| FilterParams {
+            grain: 0.5,
+            time: (index + 0.5) / 60.0,
+            ..FilterParams::default()
+        };
+        let first = render_gray(frame(100.0))?;
+        let second = render_gray(frame(101.0))?;
+        let width = GRAY_SIZE[0] as usize;
+        let changed = first.iter().zip(&second).filter(|(a, b)| a != b).count();
+        assert!(changed > first.len() / 2, "only {changed} pixels changed");
+        // Row y of a frame must not repeat row y + 1 of the previous one.
+        let compared = first.len() - width;
+        let shifted = (0..compared)
+            .filter(|&i| second[i] == first[i + width])
+            .count();
+        assert!(
+            shifted < compared / 4,
+            "{shifted} of {compared} pixels repeat the previous frame moved up one row"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn warp_grain_is_graded_with_the_image() -> Result<()> {
+        // The green palette maps brightness onto a line from dark to light green.
+        // Grain added before the palette stays on that line; grain added after it leaves it.
+        let output = render_gray(FilterParams {
+            grain: 0.5,
+            palette: 3.0,
+            time: 1.0,
+            ..FilterParams::default()
+        })?;
+        let (dark, light) = ([0.0, 0.035, 0.01], [0.40, 1.0, 0.34]);
+        let mut greens = std::collections::BTreeSet::new();
+        for (position, &[b, g, r, _]) in output.iter().enumerate() {
+            greens.insert(g);
+            let t = (f32::from(g) / 255.0 - dark[1]) / (light[1] - dark[1]);
+            for (channel, actual, index) in [("red", r, 0), ("blue", b, 2)] {
+                let expected = (dark[index] + t * (light[index] - dark[index])) * 255.0;
+                assert!(
+                    (f32::from(actual) - expected).abs() <= 2.0,
+                    "pixel {position}: {channel} {actual}, expected {expected:.1} on the palette line"
+                );
+            }
+        }
+        assert!(greens.len() > 10, "grain is missing: {greens:?}");
+        Ok(())
+    }
+
     #[test]
     fn warp_comparison_ignores_identical_captures() -> Result<()> {
         let gpu = Gpu::new(None, D3D_DRIVER_TYPE_WARP)?;

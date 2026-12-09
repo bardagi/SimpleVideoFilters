@@ -33,6 +33,12 @@ float noise(float2 position) {
     return frac((p.x + p.y) * p.z);
 }
 
+float noise(float3 position) {
+    float3 p = frac(position * 0.1031);
+    p += dot(p, p.zyx + 31.32);
+    return frac((p.x + p.y) * p.z);
+}
+
 float3 sample_color(float2 uv) {
     return image.Sample(linear_clamp, uv).rgb;
 }
@@ -113,6 +119,9 @@ float4 ps_main(Vertex input) : SV_Target {
         halo = max(0, blur - 0.5) * glow * 0.35;
         c += (c - blur) * sharpen;
     }
+    // Grain is part of the image: grading tints it and the screen effects below shade it.
+    // The frame is a separate hash input. Adding it to y would move one pattern up a row per frame.
+    if (grain > 0) c += (noise(float3(pixel, floor(time * 60) + seed)) - 0.5) * grain;
 
     c = ((c + brightness) - 0.5) * contrast + 0.5;
     c = pow(saturate(c), 1.0 / max(gamma, 0.01));
@@ -139,7 +148,6 @@ float4 ps_main(Vertex input) : SV_Target {
     c *= lerp(1.0, shadow * (1.0 - 0.20 * fmod(pixel.y, 2.0)), mask);
     float2 edge = (input.position.xy / output_size) * 2.0 - 1.0;
     c *= 1.0 - vignette * saturate(dot(edge, edge) * 0.65);
-    if (grain > 0) c += (noise(pixel + float2(seed, floor(time * 60))) - 0.5) * grain;
     if (flicker > 0) c *= 1.0 - flicker * noise(float2(seed, floor(time * 48)));
     return float4(saturate(c + halo), 1);
 }
